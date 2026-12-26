@@ -196,8 +196,13 @@ public static class Program
         ProbeLog.Line(targetGpu + " is driving the panel. Staging the EDID override after the original 240 Hz block.");
 
         IReadOnlyList<string> paths = nvidia ? NvidiaPaths(monitor) : IntelPaths(monitor);
-        if (paths.Count == 0)
+        if (paths.Count == 0 && !nvidia)
             paths = PanelPaths(monitor);
+        if (paths.Count == 0)
+        {
+            ProbeLog.Line("No " + targetGpu + " panel EDID path was found, so no override was written.");
+            return 1;
+        }
 
         if (!force && paths.Any(OverrideExists))
         {
@@ -221,6 +226,7 @@ public static class Program
                 byte[][] extras;
                 bool isNvidiaPath = string.Equals(AdapterLabel(path), "NVIDIA", StringComparison.Ordinal);
                 PanelEdid.BuildOverride(instanceEdid, descriptors, out block0, out block1, out extras, patchNvidiaAdaptiveSync: isNvidiaPath);
+                PanelEdid.ValidateOverrideBlocks(block0, block1, extras);
                 WriteBlocks(path, block0, block1, extras);
                 wroteOverride = true;
                 ProbeLog.Line("Staged " + AdapterLabel(path) + " (" + path + ").");
@@ -239,13 +245,10 @@ public static class Program
             return 1;
         }
 
-        // On NVIDIA, eDP panel timings are loaded purely via the 256-byte EDID override on driver reload.
+        // On NVIDIA, eDP panel timings are loaded purely via the 512-byte (4-block) EDID override on driver reload.
         // NvCplApiCTTest direct live-testing is skipped on laptop eDP panels to avoid tripping panel TCON protection.
         if (nvidia)
             EnableNvidia240HzVrrFloor();
-
-        // Restore/ensure VESA True Black 500 HDR certification
-        RestoreHdrCertification(monitor);
 
         ProbeLog.Line("Staged " + string.Join(", ", rates) + " Hz for " + targetGpu + " after the original 240 Hz block.");
         for (int i = 0; i < rates.Count; i++)
@@ -263,7 +266,7 @@ public static class Program
             return 1;
         }
 
-        ProbeLog.Line("Remove override only removes the Intel EDID override.");
+        ProbeLog.Line("Removing staged EDID overrides...");
         bool removed = false;
         var paths = PanelPaths(monitor);
 
@@ -279,6 +282,7 @@ public static class Program
             ProbeLog.Line("No EDID_OVERRIDE key found.");
 
         RestoreNvidiaVrrFloor();
+        RestoreHdrCertificationBackup(monitor);
 
         ProbeLog.Line("Restart the display driver to load the original 240 Hz panel timing.");
         return 0;
@@ -310,7 +314,7 @@ public static class Program
             using var featureKey = Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\FeatureSetUsage");
             if (featureKey != null)
             {
-                featureKey.SetValue("DisplayHDR", 1, RegistryValueKind.DWord);
+                BackupAndSetRegistryValue(featureKey, "DisplayHDR", 1, RegistryValueKind.DWord);
             }
         }
         catch (Exception ex)
@@ -318,89 +322,93 @@ public static class Program
             ProbeLog.Line("Warning: Could not set FeatureSetUsage\\DisplayHDR: " + ex.Message);
         }
 
-        // 2. Write DisplayHdrLevel to Monitor Driver keys (Control\Class\{4d36e96e-e325-11ce-bfc1-08002be10318})
-        // This is the EXACT location queried by dxgkrnl.sys (DxgMonitor::MonitorColorState::_ReadDisplayHdrSupportFromPnpRegistry)
-        const string monitorClassPath = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e96e-e325-11ce-bfc1-08002be10318}";
-        try
+        // 2 & 3. Target only the internal panel's Enum\DISPLAY\...\Device Parameters and its linked Monitor Class driver key.
+        // dxgkrnl.sys reads DisplayHdrLevel from Control\Class\{4d36e96e-e325-11ce-bfc1-08002be10318}\XXXX.
+        const string monitorClassPrefix = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e96e-e325-11ce-bfc1-08002be10318}\";
+        var deviceParamPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (monitor != null)
         {
-            using var classKey = Registry.LocalMachine.OpenSubKey(monitorClassPath);
-            if (classKey != null)
+            foreach (string path in PanelPaths(monitor))
+                deviceParamPaths.Add(path);
+        }
+        else
+        {
+            try
             {
-                foreach (string subName in classKey.GetSubKeyNames())
+                using var enumDisplayKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\DISPLAY");
+                if (enumDisplayKey != null)
                 {
-                    if (string.Equals(subName, "Properties", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(subName, "Configuration", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    try
+                    foreach (string monId in new[] { "SDC41AB", "SDC4179", "SAM100A" })
                     {
-                        using var subKey = Registry.LocalMachine.CreateSubKey(monitorClassPath + @"\" + subName);
-                        if (subKey != null)
-                        {
-                            subKey.SetValue("DisplayHdrLevel", TrueBlack500Guids, RegistryValueKind.MultiString);
-                            subKey.SetValue("DisplayHdrLevelNotified", 1, RegistryValueKind.DWord);
-                            written++;
-                            ProbeLog.Line("  Updated driver certification in Class\\...\\" + subName);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        ProbeLog.Line("  Warning: Could not update Class\\...\\" + subName + ": " + ex.Message);
+                        using var monKey = enumDisplayKey.OpenSubKey(monId);
+                        if (monKey == null) continue;
+                        foreach (string inst in monKey.GetSubKeyNames())
+                            deviceParamPaths.Add(@"SYSTEM\CurrentControlSet\Enum\DISPLAY\" + monId + @"\" + inst + @"\Device Parameters");
                     }
                 }
             }
-        }
-        catch (Exception ex)
-        {
-            ProbeLog.Line("Warning: Could not enumerate Monitor Class keys: " + ex.Message);
-        }
-
-        // 3. Write DisplayHdrLevel to Monitor Device Parameters (Enum\DISPLAY\...\Device Parameters)
-        try
-        {
-            using var enumDisplayKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\DISPLAY");
-            if (enumDisplayKey != null)
+            catch (Exception ex)
             {
-                foreach (string monId in enumDisplayKey.GetSubKeyNames())
-                {
-                    if (!monId.StartsWith("SDC", StringComparison.OrdinalIgnoreCase) &&
-                        !monId.StartsWith("SAM", StringComparison.OrdinalIgnoreCase) &&
-                        !monId.Contains("41AB", StringComparison.OrdinalIgnoreCase) &&
-                        !monId.Contains("4179", StringComparison.OrdinalIgnoreCase) &&
-                        !monId.Contains("100A", StringComparison.OrdinalIgnoreCase) &&
-                        !monId.Equals("Default_Monitor", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    using var monKey = enumDisplayKey.OpenSubKey(monId);
-                    if (monKey == null) continue;
-
-                    foreach (string inst in monKey.GetSubKeyNames())
-                    {
-                        try
-                        {
-                            using var paramKey = Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Enum\DISPLAY\" + monId + @"\" + inst + @"\Device Parameters");
-                            if (paramKey != null)
-                            {
-                                paramKey.SetValue("DisplayHdrLevel", TrueBlack500Guids, RegistryValueKind.MultiString);
-                                paramKey.SetValue("DisplayHdrLevelNotified", 1, RegistryValueKind.DWord);
-                                written++;
-                                ProbeLog.Line("  Updated device certification in Enum\\DISPLAY\\" + monId + "\\" + inst + "\\Device Parameters");
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            ProbeLog.Line("  Warning: Could not update Enum\\DISPLAY\\" + monId + "\\" + inst + ": " + ex.Message);
-                        }
-                    }
-                }
+                ProbeLog.Line("Warning: Could not enumerate Enum\\DISPLAY: " + ex.Message);
             }
         }
-        catch (Exception ex)
+
+        var classSubkeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var monitorInstanceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string paramPath in deviceParamPaths)
         {
-            ProbeLog.Line("Warning: Could not enumerate Enum\\DISPLAY: " + ex.Message);
+            try
+            {
+                using var paramKey = Registry.LocalMachine.CreateSubKey(paramPath);
+                if (paramKey != null)
+                {
+                    BackupAndSetRegistryValue(paramKey, "DisplayHdrLevel", TrueBlack500Guids, RegistryValueKind.MultiString);
+                    BackupAndSetRegistryValue(paramKey, "DisplayHdrLevelNotified", 1, RegistryValueKind.DWord);
+                    written++;
+                    ProbeLog.Line("  Updated device certification in " + paramPath);
+                }
+
+                const string suffix = @"\Device Parameters";
+                if (paramPath.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    string devPath = paramPath[..^suffix.Length];
+                    const string enumPrefix = @"SYSTEM\CurrentControlSet\Enum\";
+                    if (devPath.StartsWith(enumPrefix, StringComparison.OrdinalIgnoreCase))
+                        monitorInstanceIds.Add(devPath[enumPrefix.Length..]);
+                    using var devKey = Registry.LocalMachine.OpenSubKey(devPath);
+                    if (devKey?.GetValue("Driver") is string driverVal && !string.IsNullOrWhiteSpace(driverVal))
+                        classSubkeys.Add(driverVal.Trim());
+                }
+            }
+            catch (Exception ex)
+            {
+                ProbeLog.Line("  Warning: Could not update " + paramPath + ": " + ex.Message);
+            }
         }
 
-        // 4. Identify all relevant MonitorDataStore subkeys
+        foreach (string driverRel in classSubkeys)
+        {
+            try
+            {
+                string fullClassPath = @"SYSTEM\CurrentControlSet\Control\Class\" + driverRel;
+                if (!fullClassPath.StartsWith(monitorClassPrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                using var subKey = Registry.LocalMachine.CreateSubKey(fullClassPath);
+                if (subKey != null)
+                {
+                    BackupAndSetRegistryValue(subKey, "DisplayHdrLevel", TrueBlack500Guids, RegistryValueKind.MultiString);
+                    BackupAndSetRegistryValue(subKey, "DisplayHdrLevelNotified", 1, RegistryValueKind.DWord);
+                    written++;
+                    ProbeLog.Line("  Updated driver certification in Class\\" + driverRel);
+                }
+            }
+            catch (Exception ex)
+            {
+                ProbeLog.Line("  Warning: Could not update Class\\" + driverRel + ": " + ex.Message);
+            }
+        }
+
+        // 4. Identify verified internal OLED panel MonitorDataStore subkeys
         var targetSubkeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "SDC41AB0_00_07E7_FE",
@@ -411,14 +419,10 @@ public static class Program
             "SAM100A0_00_07E7_FC"
         };
 
-        // Query active monitor ID from CCD if available
         string? activeMdsId = QueryActiveMonitorDataStoreId();
-        if (!string.IsNullOrEmpty(activeMdsId))
-        {
+        if (!string.IsNullOrEmpty(activeMdsId) && IsInternalPanelMdsId(activeMdsId))
             targetSubkeys.Add(activeMdsId);
-        }
 
-        // Add any existing subkeys under MonitorDataStore matching SDC, 41AB, or 4179
         const string mdsPath = @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MonitorDataStore";
         try
         {
@@ -427,14 +431,8 @@ public static class Program
             {
                 foreach (string subName in mdsKey.GetSubKeyNames())
                 {
-                    if (subName.StartsWith("SDC", StringComparison.OrdinalIgnoreCase) ||
-                        subName.StartsWith("SAM", StringComparison.OrdinalIgnoreCase) ||
-                        subName.Contains("41AB", StringComparison.OrdinalIgnoreCase) ||
-                        subName.Contains("4179", StringComparison.OrdinalIgnoreCase) ||
-                        subName.Contains("100A", StringComparison.OrdinalIgnoreCase))
-                    {
+                    if (IsInternalPanelMdsId(subName))
                         targetSubkeys.Add(subName);
-                    }
                 }
             }
         }
@@ -450,10 +448,10 @@ public static class Program
                 using var key = Registry.LocalMachine.CreateSubKey(mdsPath + @"\" + subName);
                 if (key != null)
                 {
-                    key.SetValue("DisplayHdrLevel", TrueBlack500Guids, RegistryValueKind.MultiString);
-                    key.SetValue("AutoColorManagementSupported", 1, RegistryValueKind.DWord);
-                    key.SetValue("HDREnabled", 1, RegistryValueKind.DWord);
-                    key.SetValue("DisplayHdrLevelNotified", 1, RegistryValueKind.DWord);
+                    BackupAndSetRegistryValue(key, "DisplayHdrLevel", TrueBlack500Guids, RegistryValueKind.MultiString);
+                    BackupAndSetRegistryValue(key, "AutoColorManagementSupported", 1, RegistryValueKind.DWord);
+                    BackupAndSetRegistryValue(key, "HDREnabled", 1, RegistryValueKind.DWord);
+                    BackupAndSetRegistryValue(key, "DisplayHdrLevelNotified", 1, RegistryValueKind.DWord);
                     written++;
                     ProbeLog.Line("  Updated certification in MonitorDataStore\\" + subName);
                 }
@@ -464,10 +462,10 @@ public static class Program
             }
         }
 
-        // 5. Trigger monitor PnP refresh so dxgkrnl re-evaluates certification immediately
+        // 5. Trigger monitor PnP refresh only on the internal panel instances so dxgkrnl re-evaluates certification
         try
         {
-            string refreshMsg = DriverRestart.RestartMonitors();
+            string refreshMsg = DriverRestart.RestartMonitors(monitorInstanceIds.Count > 0 ? monitorInstanceIds : null);
             ProbeLog.Line("PnP status: " + refreshMsg);
         }
         catch (Exception ex)
@@ -594,8 +592,6 @@ public static class Program
         }
 
         bool nvidia = IsNvidiaActive(monitor);
-        if (nvidia)
-            EnableNvidia240HzVrrFloor();
 
         ProbeLog.Line("Restarting the display driver. The screen will go black for a few seconds.");
         ProbeLog.Line("Press F8 within 15 seconds if the panel stays black.");
@@ -613,7 +609,7 @@ public static class Program
     {
         bool nvidia = IsNvidiaActive(monitor);
         var paths = nvidia ? NvidiaPaths(monitor) : IntelPaths(monitor);
-        if (paths.Count == 0)
+        if (paths.Count == 0 && !nvidia)
             paths = PanelPaths(monitor);
         return paths.Any(OverrideExists);
     }
@@ -688,14 +684,63 @@ public static class Program
 
     private static void WriteBlocks(string path, byte[] block0, byte[] block1, byte[][] extras)
     {
+        PanelEdid.ValidateOverrideBlocks(block0, block1, extras);
         using RegistryKey key = OpenParameters(path, writable: true);
-        if (key.OpenSubKey("EDID_OVERRIDE") != null)
-            key.DeleteSubKeyTree("EDID_OVERRIDE");
-        using RegistryKey over = key.CreateSubKey("EDID_OVERRIDE");
-        over.SetValue("0", block0, RegistryValueKind.Binary);
-        over.SetValue("1", block1, RegistryValueKind.Binary);
-        for (int i = 0; i < extras.Length; i++)
-            over.SetValue((i + 2).ToString(), extras[i], RegistryValueKind.Binary);
+        Dictionary<string, byte[]>? backup = null;
+        using (RegistryKey? existing = key.OpenSubKey("EDID_OVERRIDE"))
+        {
+            if (existing != null)
+            {
+                backup = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                foreach (string name in existing.GetValueNames())
+                {
+                    if (existing.GetValue(name) is byte[] data)
+                        backup[name] = data;
+                }
+                key.DeleteSubKeyTree("EDID_OVERRIDE");
+            }
+        }
+
+        try
+        {
+            using (RegistryKey over = key.CreateSubKey("EDID_OVERRIDE"))
+            {
+                over.SetValue("0", block0, RegistryValueKind.Binary);
+                over.SetValue("1", block1, RegistryValueKind.Binary);
+                for (int i = 0; i < extras.Length; i++)
+                    over.SetValue((i + 2).ToString(), extras[i], RegistryValueKind.Binary);
+            }
+
+            // Read back and validate every written block before returning.
+            using RegistryKey? verify = key.OpenSubKey("EDID_OVERRIDE", writable: false);
+            if (verify == null)
+                throw new InvalidOperationException("EDID_OVERRIDE key missing after write.");
+
+            if (verify.GetValue("0") is not byte[] rb0 || !rb0.SequenceEqual(block0))
+                throw new InvalidOperationException("EDID_OVERRIDE block 0 read-back verification failed.");
+            if (verify.GetValue("1") is not byte[] rb1 || !rb1.SequenceEqual(block1))
+                throw new InvalidOperationException("EDID_OVERRIDE block 1 read-back verification failed.");
+            var rbExtras = new byte[extras.Length][];
+            for (int i = 0; i < extras.Length; i++)
+            {
+                if (verify.GetValue((i + 2).ToString()) is not byte[] rbe || !rbe.SequenceEqual(extras[i]))
+                    throw new InvalidOperationException($"EDID_OVERRIDE block {i + 2} read-back verification failed.");
+                rbExtras[i] = rbe;
+            }
+            PanelEdid.ValidateOverrideBlocks(rb0, rb1, rbExtras);
+        }
+        catch
+        {
+            if (key.OpenSubKey("EDID_OVERRIDE") != null)
+                key.DeleteSubKeyTree("EDID_OVERRIDE");
+            if (backup != null)
+            {
+                using RegistryKey restored = key.CreateSubKey("EDID_OVERRIDE");
+                foreach (var pair in backup)
+                    restored.SetValue(pair.Key, pair.Value, RegistryValueKind.Binary);
+            }
+            throw;
+        }
     }
 
     private static IReadOnlyList<string> PanelPaths(MonitorInfo monitor)
@@ -742,6 +787,136 @@ public static class Program
                 list.Add(DisplayClassPath + @"\" + subName);
         }
         return list;
+    }
+
+    internal static bool IsInternalPanelMdsId(string id)
+        => id.StartsWith("SDC41AB", StringComparison.OrdinalIgnoreCase)
+        || id.StartsWith("SDC4179", StringComparison.OrdinalIgnoreCase)
+        || id.StartsWith("SAM100A", StringComparison.OrdinalIgnoreCase);
+
+    private const string HdrBackupSuffix = "_PreEnabler";
+    private const string HdrBackupExistsSuffix = "_PreEnabler_Exists";
+
+    internal static void BackupAndSetRegistryValue(RegistryKey key, string name, object value, RegistryValueKind kind)
+    {
+        string existsName = name + HdrBackupExistsSuffix;
+        if (key.GetValue(existsName) == null)
+        {
+            object? current = key.GetValue(name);
+            key.SetValue(existsName, current == null ? 0 : 1, RegistryValueKind.DWord);
+            if (current != null)
+            {
+                RegistryValueKind currentKind = key.GetValueKind(name);
+                key.SetValue(name + HdrBackupSuffix, current, currentKind);
+            }
+        }
+        key.SetValue(name, value, kind);
+    }
+
+    internal static bool RestoreRegistryValue(RegistryKey key, string name)
+    {
+        string existsName = name + HdrBackupExistsSuffix;
+        string backupName = name + HdrBackupSuffix;
+        if (key.GetValue(existsName) is not int existed)
+            return false;
+
+        if (existed == 0)
+        {
+            key.DeleteValue(name, throwOnMissingValue: false);
+        }
+        else
+        {
+            object? original = key.GetValue(backupName);
+            if (original != null)
+                key.SetValue(name, original, key.GetValueKind(backupName));
+        }
+
+        key.DeleteValue(backupName, throwOnMissingValue: false);
+        key.DeleteValue(existsName, throwOnMissingValue: false);
+        return true;
+    }
+
+    private static void RestoreHdrCertificationBackup(MonitorInfo? monitor)
+    {
+        int restored = 0;
+        try
+        {
+            using var featureKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\FeatureSetUsage", writable: true);
+            if (featureKey != null && RestoreRegistryValue(featureKey, "DisplayHDR"))
+                restored++;
+        }
+        catch (Exception ex)
+        {
+            ProbeLog.Line("Warning: Could not restore FeatureSetUsage\\DisplayHDR: " + ex.Message);
+        }
+
+        var deviceParamPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (monitor != null)
+        {
+            foreach (string path in PanelPaths(monitor))
+                deviceParamPaths.Add(path);
+        }
+
+        foreach (string paramPath in deviceParamPaths)
+        {
+            try
+            {
+                using var paramKey = Registry.LocalMachine.OpenSubKey(paramPath, writable: true);
+                if (paramKey != null)
+                {
+                    if (RestoreRegistryValue(paramKey, "DisplayHdrLevel")) restored++;
+                    if (RestoreRegistryValue(paramKey, "DisplayHdrLevelNotified")) restored++;
+                }
+
+                const string suffix = @"\Device Parameters";
+                if (paramPath.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    string devPath = paramPath[..^suffix.Length];
+                    using var devKey = Registry.LocalMachine.OpenSubKey(devPath);
+                    if (devKey?.GetValue("Driver") is string driverRel && !string.IsNullOrWhiteSpace(driverRel))
+                    {
+                        using var classKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + driverRel.Trim(), writable: true);
+                        if (classKey != null)
+                        {
+                            if (RestoreRegistryValue(classKey, "DisplayHdrLevel")) restored++;
+                            if (RestoreRegistryValue(classKey, "DisplayHdrLevelNotified")) restored++;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ProbeLog.Line("Warning: Could not restore HDR values at " + paramPath + ": " + ex.Message);
+            }
+        }
+
+        const string mdsPath = @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MonitorDataStore";
+        try
+        {
+            using var mdsRoot = Registry.LocalMachine.OpenSubKey(mdsPath, writable: false);
+            if (mdsRoot != null)
+            {
+                foreach (string subName in mdsRoot.GetSubKeyNames())
+                {
+                    if (!IsInternalPanelMdsId(subName))
+                        continue;
+                    using var subKey = mdsRoot.OpenSubKey(subName, writable: true);
+                    if (subKey == null) continue;
+                    foreach (string valName in new[] { "DisplayHdrLevel", "AutoColorManagementSupported", "HDREnabled", "DisplayHdrLevelNotified" })
+                    {
+                        if (RestoreRegistryValue(subKey, valName))
+                            restored++;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ProbeLog.Line("Warning: Could not restore MonitorDataStore HDR values: " + ex.Message);
+        }
+
+        if (restored > 0)
+            ProbeLog.Line($"Restored {restored} backed-up HDR registry value(s).");
     }
 
     private static void EnableNvidia240HzVrrFloor()
@@ -1764,11 +1939,20 @@ internal sealed class PanelEdid
         Buffer.BlockCopy(sourceEdid, 0, block0, 0, 128);
         block0[126] = (byte)(1 + chunks.Count);
         block0[127] = BlockChecksum(block0, 0);
+        ValidateOverrideBlocks(block0, block1, extras);
+    }
+
+    public static void ValidateOverrideBlocks(byte[] block0, byte[] block1, byte[][] extras)
+    {
+        if (block0.Length != 128 || block1.Length != 128 || extras.Length == 0)
+            throw new InvalidOperationException("EDID override block dimensions are invalid.");
+        if (block0[126] != 1 + extras.Length)
+            throw new InvalidOperationException("EDID override extension count mismatch.");
         if (!EdidChecksumValid(block0) || !EdidChecksumValid(block1) || !DisplayIdChecksumValid(block1))
             throw new InvalidOperationException("EDID override checksum failed.");
         foreach (byte[] extra in extras)
         {
-            if (!EdidChecksumValid(extra) || !DisplayIdChecksumValid(extra))
+            if (extra.Length != 128 || !EdidChecksumValid(extra) || !DisplayIdChecksumValid(extra))
                 throw new InvalidOperationException("EDID override checksum failed.");
         }
     }

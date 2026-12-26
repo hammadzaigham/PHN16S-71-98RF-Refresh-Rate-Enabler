@@ -215,22 +215,24 @@ internal static class DriverRestart
                 bool called = queued && SetupDiCallClassInstaller(DifPropertyChange, set, ref info);
 
                 uint status = 0, problem = 0;
+                uint statusRc = 1;
                 if (targetGpu == "NVIDIA")
                 {
                     for (int attempt = 0; attempt < 15; attempt++)
                     {
                         Thread.Sleep(200);
-                        if (CM_Get_DevNode_Status(out status, out problem, info.DevInst, 0) == 0
-                            && (status & DnStarted) != 0 && problem == 0)
+                        statusRc = CM_Get_DevNode_Status(out status, out problem, info.DevInst, 0);
+                        if (IsDevNodeHealthy(statusRc, status, problem))
                             break;
                     }
                 }
                 else
                 {
-                    CM_Get_DevNode_Status(out status, out problem, info.DevInst, 0);
+                    statusRc = CM_Get_DevNode_Status(out status, out problem, info.DevInst, 0);
                 }
 
-                if (problem != 0)
+                bool hadProblem = !IsDevNodeHealthy(statusRc, status, problem);
+                if (hadProblem)
                 {
                     if (targetGpu != "NVIDIA")
                     {
@@ -245,13 +247,13 @@ internal static class DriverRestart
                     SetupDiSetClassInstallParams(set, ref info, ref change, Marshal.SizeOf<SpPropChangeParams>());
                     SetupDiCallClassInstaller(DifPropertyChange, set, ref info);
                     Thread.Sleep(targetGpu == "NVIDIA" ? 1000 : 1500);
-                    CM_Get_DevNode_Status(out status, out problem, info.DevInst, 0);
+                    statusRc = CM_Get_DevNode_Status(out status, out problem, info.DevInst, 0);
                 }
 
-                if (called && problem == 0)
-                    restarted.Add(name);
-                else if (called && problem != 0)
-                    restarted.Add(name + " (recovered)");
+                if (called && IsDevNodeHealthy(statusRc, status, problem))
+                    restarted.Add(hadProblem ? name + " (recovered)" : name);
+                else if (called)
+                    skipped.Add($"{name} (rc={statusRc}, status=0x{status:X}, problem={problem})");
                 else
                     skipped.Add(name + " (error " + Marshal.GetLastWin32Error() + ")");
 
@@ -268,7 +270,10 @@ internal static class DriverRestart
         return "Restarted " + string.Join(", ", restarted) + ".";
     }
 
-    internal static string RestartMonitors()
+    internal static bool IsDevNodeHealthy(uint statusRc, uint status, uint problem)
+        => statusRc == 0 && (status & DnStarted) != 0 && problem == 0;
+
+    internal static string RestartMonitors(IReadOnlyCollection<string>? targetInstanceIds = null)
     {
         Guid monitorClass = new("4d36e96e-e325-11ce-bfc1-08002be10318");
         IntPtr set = SetupDiGetClassDevs(ref monitorClass, null, IntPtr.Zero, DigcfPresent);
@@ -281,6 +286,16 @@ internal static class DriverRestart
             var info = new SpDevInfoData { cbSize = Marshal.SizeOf<SpDevInfoData>() };
             for (uint index = 0; SetupDiEnumDeviceInfo(set, index, ref info); index++)
             {
+                if (targetInstanceIds != null && targetInstanceIds.Count > 0)
+                {
+                    string instanceId = ReadDeviceInstanceId(info.DevInst);
+                    if (!targetInstanceIds.Contains(instanceId, StringComparer.OrdinalIgnoreCase))
+                    {
+                        info = new SpDevInfoData { cbSize = Marshal.SizeOf<SpDevInfoData>() };
+                        continue;
+                    }
+                }
+
                 string name = ReadDescription(set, ref info);
                 var change = new SpPropChangeParams
                 {
@@ -297,16 +312,17 @@ internal static class DriverRestart
                 bool queued = SetupDiSetClassInstallParams(set, ref info, ref change, Marshal.SizeOf<SpPropChangeParams>());
                 bool called = queued && SetupDiCallClassInstaller(DifPropertyChange, set, ref info);
 
-                if (CM_Get_DevNode_Status(out uint status, out uint problem, info.DevInst, 0) == 0 && problem != 0)
+                uint statusRc = CM_Get_DevNode_Status(out uint status, out uint problem, info.DevInst, 0);
+                if (!IsDevNodeHealthy(statusRc, status, problem))
                 {
                     change.StateChange = DicsEnable;
                     SetupDiSetClassInstallParams(set, ref info, ref change, Marshal.SizeOf<SpPropChangeParams>());
                     SetupDiCallClassInstaller(DifPropertyChange, set, ref info);
                     Thread.Sleep(500);
-                    CM_Get_DevNode_Status(out status, out problem, info.DevInst, 0);
+                    statusRc = CM_Get_DevNode_Status(out status, out problem, info.DevInst, 0);
                 }
 
-                if (called && problem == 0)
+                if (called && IsDevNodeHealthy(statusRc, status, problem))
                     restarted.Add(name);
 
                 info = new SpDevInfoData { cbSize = Marshal.SizeOf<SpDevInfoData>() };
@@ -318,6 +334,15 @@ internal static class DriverRestart
         }
 
         return restarted.Count > 0 ? "Refreshed " + string.Join(", ", restarted) : "No monitors refreshed.";
+    }
+
+    private static string ReadDeviceInstanceId(uint devInst)
+    {
+        var buffer = new char[512];
+        if (CM_Get_Device_ID(devInst, buffer, buffer.Length, 0) != 0)
+            return "";
+        int end = Array.IndexOf(buffer, '\0');
+        return end >= 0 ? new string(buffer, 0, end) : new string(buffer);
     }
 
     private static bool ShouldSkip(string name)
@@ -403,6 +428,9 @@ internal static class DriverRestart
 
     [DllImport("cfgmgr32.dll")]
     private static extern uint CM_Get_DevNode_Status(out uint pulStatus, out uint pulProblemNumber, uint dnDevInst, uint ulFlags);
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Get_Device_ID(uint dnDevInst, [Out] char[] buffer, int bufferLen, uint ulFlags);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelProc lpfn, IntPtr hMod, uint dwThreadId);

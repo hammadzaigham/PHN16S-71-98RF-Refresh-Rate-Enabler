@@ -2,14 +2,19 @@
 setlocal
 cd /d "%~dp0"
 echo ======================================================================
-echo  Staging Refresh Rates for NVIDIA RTX 5060 Laptop GPU
+echo  Staging Refresh Rates for NVIDIA Laptop GPU
 echo ======================================================================
 echo.
 
 taskkill /f /im "PHN16S-71-98RF Refresh Rate Enabler.exe" 2>nul
-copy /y "dist\PHN16S-71-98RF Refresh Rate Enabler.exe" ".\PHN16S-71-98RF Refresh Rate Enabler.exe" >nul 2>&1
+if exist "dist\PHN16S-71-98RF Refresh Rate Enabler.exe" (
+    copy /y "dist\PHN16S-71-98RF Refresh Rate Enabler.exe" ".\PHN16S-71-98RF Refresh Rate Enabler.exe" >nul 2>&1
+    set "EXE_PATH=.\dist\PHN16S-71-98RF Refresh Rate Enabler.exe"
+) else (
+    set "EXE_PATH=.\PHN16S-71-98RF Refresh Rate Enabler.exe"
+)
 
-".\dist\PHN16S-71-98RF Refresh Rate Enabler.exe" --stage --force --restart
+"%EXE_PATH%" --stage --force --restart
 if %ERRORLEVEL% EQU 0 (
     echo.
     echo ======================================================================

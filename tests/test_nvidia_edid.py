@@ -8,16 +8,47 @@ spec = importlib.util.spec_from_file_location('enabler', ROOT / 'phn16s_refresh_
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
-with open(ROOT / 'tests/test_intel_edid.py', 'r', encoding='utf-8') as f:
-    for line in f:
-        if 'ATNA60DL03-0' in line:
-            STOCK_EDID = eval(line.strip()[line.strip().find("b'"):])
-            break
-
-
 def block_checksum(data, offset=0):
     s = sum(data[offset:offset + 127]) & 0xFF
     return (256 - s) & 0xFF
+
+
+def _build_stock_edid():
+    """Build a minimal 256-byte ATNA60DL03-0 stock EDID fixture (Block 0 + DisplayID 2.0 Block 1)."""
+    b0 = bytearray(128)
+    b0[0:8] = b'\x00\xff\xff\xff\xff\xff\xff\x00'
+    b0[8:10] = b'\x4c\x83'  # SDC
+    b0[10:12] = b'\xab\x41'
+    b0[18] = 1
+    b0[19] = 4
+    b0[126] = 1
+    b0[127] = block_checksum(b0, 0)
+
+    # Native 2560x1600 @ 240 Hz Type VII timing (HTotal=2640, VTotal=1776, pclk=1125274 kHz)
+    t = bytearray(20)
+    pclk_minus_1 = 1125274 - 1
+    t[0] = pclk_minus_1 & 0xFF
+    t[1] = (pclk_minus_1 >> 8) & 0xFF
+    t[2] = (pclk_minus_1 >> 16) & 0xFF
+    t[3] = 0x80  # preferred
+    for idx, val in ((4, 2560 - 1), (6, 80 - 1), (8, 8 - 1), (10, 32 - 1),
+                     (12, 1600 - 1), (14, 176 - 1), (16, 8 - 1), (18, 8 - 1)):
+        t[idx] = val & 0xFF
+        t[idx + 1] = (val >> 8) & 0xFF
+
+    blocks = [
+        bytes([0x20, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00]),
+        bytes([0x21, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00]),
+        bytes([0x26, 0x00, 0x09, 0x04]) + b'\x00' * 8,
+        bytes([0x22, 0x00, 20]) + bytes(t),
+        bytes([0x81, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00]),
+        bytes([0x2B, 0x00, 0x06, 0x00, 0x00, 48, 240, 0x00, 0x00]),
+    ]
+    b1 = module.finish_section(blocks, 0x02, 0)
+    return bytes(b0) + bytes(b1)
+
+
+STOCK_EDID = _build_stock_edid()
 
 
 def encode_dtd(width, height, pclk_khz, hfp, hsw, hbp, vfp, vsw, vbp, hpos=False, vpos=False):

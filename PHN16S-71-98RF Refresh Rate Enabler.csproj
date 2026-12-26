@@ -12,5 +12,9 @@
     <PlatformTarget>x64</PlatformTarget>
     <Version>1.1.0</Version>
     <ApplicationTitle>PHN16S-71-98RF Refresh Rate Enabler</ApplicationTitle>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="EnablerTests" />
+  </ItemGroup>
 </Project>

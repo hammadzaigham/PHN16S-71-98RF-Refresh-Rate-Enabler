@@ -35,6 +35,23 @@ if (-not $removed) {
     Write-Host "INFO: No corrupted NVIDIA EDID_OVERRIDE was present." -ForegroundColor Yellow
 }
 
+$displayClass = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+if (Test-Path $displayClass) {
+    Get-ChildItem -Path $displayClass -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d+$' } | ForEach-Object {
+        $props = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
+        if ($null -ne $props.VrrNBFMinOverride_PreDRR_Exists) {
+            if ($props.VrrNBFMinOverride_PreDRR_Exists -eq 0) {
+                Remove-ItemProperty -Path $_.PSPath -Name "VrrNBFMinOverride" -ErrorAction SilentlyContinue
+            } elseif ($null -ne $props.VrrNBFMinOverride_PreDRR) {
+                Set-ItemProperty -Path $_.PSPath -Name "VrrNBFMinOverride" -Value $props.VrrNBFMinOverride_PreDRR -Type String -ErrorAction SilentlyContinue
+            }
+            Remove-ItemProperty -Path $_.PSPath -Name "VrrNBFMinOverride_PreDRR" -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $_.PSPath -Name "VrrNBFMinOverride_PreDRR_Exists" -ErrorAction SilentlyContinue
+            Write-Host "SUCCESS: Restored VrrNBFMinOverride in $($_.PSChildName)" -ForegroundColor Green
+        }
+    }
+}
+
 Write-Host "`nPower cycling NVIDIA GPU to wake laptop OLED panel..." -ForegroundColor Cyan
 try {
     $gpu = Get-PnpDevice -Class Display | Where-Object { $_.FriendlyName -like "*NVIDIA*" } | Select-Object -First 1

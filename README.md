@@ -38,10 +38,10 @@ Open **Windows Settings → System → Display → Advanced display**. Choose a 
 
 ### Command-line options
 
-- `--stage`: stage the refresh rates (60, 75, 100, 120, 144, 165 Hz)
-- `--restore-hdr`: restore VESA DisplayHDR True Black 500 certification
-- `--restart`: restart the active display driver
-- `--revert`: remove the Intel refresh rate override
+- `--stage`: stage the refresh rates (60, 75, 100, 120, 144, 165 Hz) on the active GPU (does not modify HDR certification)
+- `--restore-hdr`: optionally restore VESA DisplayHDR True Black 500 certification for the internal OLED panel
+- `--restart`: restart the active display driver without modifying registry overrides
+- `--revert`: remove staged EDID overrides (Intel and NVIDIA) and restore backed-up NVIDIA VRR floor and HDR registry values
 - `--force`: replace an existing override
 
 

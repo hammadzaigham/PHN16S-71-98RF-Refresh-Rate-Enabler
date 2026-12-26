@@ -1,6 +1,8 @@
 """Exercise early-boot selection without accessing the machine's DRM settings."""
 import importlib.util
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / 'linux/dracut/91preysense-edid/intel-edid.sh'
 
 class IntelEdidTests(unittest.TestCase):
+    @unittest.skipIf(shutil.which('sh') is None, 'POSIX sh not available on Windows')
     def test_only_intel_primary_uses_override(self):
         functions = HOOK.read_text().rsplit('preysense_select_edid', 1)[0]
         for owner in ('intel', 'nvidia', None):
@@ -30,6 +33,7 @@ class IntelEdidTests(unittest.TestCase):
         uninstall.assert_called_once()
         detect.assert_not_called()
 
+    @unittest.skipUnless(hasattr(os, 'geteuid'), 'os.geteuid is POSIX-only')
     def test_reject_nvidia_connector_before_installing(self):
         spec=importlib.util.spec_from_file_location('enabler',ROOT/'phn16s_refresh_enabler.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)

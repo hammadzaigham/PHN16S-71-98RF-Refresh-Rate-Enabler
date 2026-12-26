@@ -278,6 +278,7 @@ public sealed class MainWindow : Window
                 if (result != 0)
                 {
                     _nextStep.Visibility = Visibility.Collapsed;
+                    MessageBox.Show(this, "Could not restore HDR certification. See the log for details.", "Restore HDR certification", MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
                 _nextStep.Text = "VESA DisplayHDR True Black 500 restored for " + gpu + ". Click Restart driver or reopen Windows Display Settings to view the badge.";
