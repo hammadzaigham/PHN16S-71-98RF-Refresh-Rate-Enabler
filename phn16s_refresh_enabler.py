@@ -147,6 +147,22 @@ def build_extension(descriptors, following=0):
     return b
 
 
+def validate_edid_override(edid_bytes):
+    """Verify block dimensions, extension count, and EDID/DisplayID checksums."""
+    if len(edid_bytes) < 512 or len(edid_bytes) % 128 != 0:
+        raise ValueError("Generated display file has an invalid size.")
+    ext_count = edid_bytes[126]
+    if ext_count != (len(edid_bytes) // 128) - 1:
+        raise ValueError("Display file extension count does not match its size.")
+    for blk in range(len(edid_bytes) // 128):
+        origin = blk * 128
+        if sum(edid_bytes[origin : origin + 128]) & 0xFF != 0:
+            raise ValueError(f"Display file block {blk} failed checksum verification.")
+        if blk >= 1 and edid_bytes[origin] == 0x70:
+            if sum(edid_bytes[origin + 1 : origin + 127]) & 0xFF != 0:
+                raise ValueError(f"Display file block {blk} failed DisplayID checksum verification.")
+
+
 def generate_overridden_edid(source_edid, target_rates=STAGED_RATES):
     timings, others = collect_display_id(source_edid)
     if not timings:
@@ -207,7 +223,9 @@ def generate_overridden_edid(source_edid, target_rates=STAGED_RATES):
     result.extend(block1)
     for e in extras:
         result.extend(e)
-    return bytes(result)
+    out = bytes(result)
+    validate_edid_override(out)
+    return out
 
 
 def find_edp_connector():
@@ -237,67 +255,68 @@ def get_current_kernel():
 
 def install_override(edid_bytes, connectors=DEFAULT_CONNECTORS):
     if os.geteuid() != 0:
-        print("ERROR: Root privileges required. Run with sudo.")
+        print("Error: Please run this command with sudo.")
         sys.exit(1)
 
     if list(connectors) != DEFAULT_CONNECTORS:
-        raise ValueError("Intel-only installation supports eDP-1; NVIDIA must retain stock EDID")
+        raise ValueError("Only Intel eDP-1 is supported on Linux; NVIDIA keeps its factory setting.")
     module_source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "linux", "dracut", "91preysense-edid")
     for name in ("module-setup.sh", "intel-edid.sh"):
         if not os.path.isfile(os.path.join(module_source, name)):
-            raise RuntimeError("Intel-only dracut module missing; clone the complete repository")
+            raise RuntimeError("Missing Linux startup helper files; clone the full repository first.")
 
+    validate_edid_override(edid_bytes)
     os.makedirs(FIRMWARE_DIR, exist_ok=True)
     with open(FIRMWARE_PATH, "wb") as f:
         f.write(edid_bytes)
-    print(f"Written {len(edid_bytes)} bytes to {FIRMWARE_PATH}")
-
-    # Configure dracut to bundle the firmware into initramfs
-    dracut_conf_dir = "/etc/dracut.conf.d"
-    os.makedirs(dracut_conf_dir, exist_ok=True)
-    dracut_conf_path = os.path.join(dracut_conf_dir, "99-edid-phn16s.conf")
-    with open(dracut_conf_path, "w") as f:
-        f.write(f'install_items+=" {FIRMWARE_PATH} "\n')
-    print(f"Created dracut config: {dracut_conf_path}")
+    with open(FIRMWARE_PATH, "rb") as f:
+        if f.read() != edid_bytes:
+            raise RuntimeError(f"Verification failed after writing {FIRMWARE_PATH}")
+    print(f"Saved and verified {len(edid_bytes)} bytes at {FIRMWARE_PATH}")
 
     # Clean up any previous single-connector parameter first
     subprocess.run(["grubby", "--update-kernel=ALL", "--remove-args=drm.edid_firmware"], check=False)
 
-    # Connector numbering changes with the MUX. Select Intel-only at early boot.
-    module_source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "linux", "dracut", "91preysense-edid")
+    # Install startup helper so extra rates apply only when Intel is driving the screen.
     module_target = "/usr/lib/dracut/modules.d/91preysense-edid"
-    if not os.path.isdir(module_source):
-        raise RuntimeError("Intel-only dracut module missing; reinstall the complete project")
     os.makedirs(module_target, exist_ok=True)
     for name in ("module-setup.sh", "intel-edid.sh"):
         shutil.copy2(os.path.join(module_source, name), os.path.join(module_target, name))
         os.chmod(os.path.join(module_target, name), 0o755)
+
+    dracut_conf_dir = "/etc/dracut.conf.d"
+    os.makedirs(dracut_conf_dir, exist_ok=True)
+    dracut_conf_path = os.path.join(dracut_conf_dir, "99-edid-phn16s.conf")
     with open(dracut_conf_path, "w") as f:
         f.write('add_dracutmodules+=" preysense-edid "\n')
         f.write(f'install_items+=" {FIRMWARE_PATH} "\n')
-    # Keep future kernels from inheriting the old unconditional override.
+    print(f"Created startup config: {dracut_conf_path}")
+
+    # Keep future kernel updates from inheriting the old unconditional boot option.
     for filename in ("/etc/default/grub", "/etc/kernel/cmdline"):
         if os.path.isfile(filename):
-            with open(filename) as f: text = f.read()
+            with open(filename) as f:
+                text = f.read()
             text = re.sub(r" ?drm\.edid_firmware=[^\s\"']+", "", text)
-            with open(filename, "w") as f: f.write(text)
-    print("EDID patch restricted to Intel boot display; NVIDIA uses its stock EDID.")
+            with open(filename, "w") as f:
+                f.write(text)
+    print("Restricted custom refresh rates to Intel; NVIDIA keeps its factory 240 Hz setting.")
 
-    # Rebuild initramfs for current kernel using dracut
+    # Rebuild startup image for current kernel
     kver = get_current_kernel()
-    print(f"Rebuilding initramfs for kernel {kver} via dracut...")
+    print(f"Updating startup image for Linux {kver}...")
     subprocess.run(["dracut", "-f", "--kver", kver], check=True)
-    print("Initramfs updated successfully.")
-    print("\n[SUCCESS] Extra refresh rates installed for Intel eDP-1 in Hybrid mode.")
-    print("Reboot to activate extra refresh rates in Hybrid; NVIDIA-only keeps native timings.")
+    print("Startup image updated.")
+    print("\n[SUCCESS] Extra refresh rates installed for Intel.")
+    print("Restart your laptop to use the new refresh rates in Hybrid mode.")
 
 
 def uninstall_override(connectors=DEFAULT_CONNECTORS):
     if os.geteuid() != 0:
-        print("ERROR: Root privileges required. Run with sudo.")
+        print("Error: Please run this command with sudo.")
         sys.exit(1)
 
-    print("Removing kernel arguments...")
+    print("Removing old boot options...")
     subprocess.run(["grubby", "--update-kernel=ALL", "--remove-args=drm.edid_firmware"], check=False)
 
     dracut_conf_path = "/etc/dracut.conf.d/99-edid-phn16s.conf"
@@ -312,18 +331,18 @@ def uninstall_override(connectors=DEFAULT_CONNECTORS):
     shutil.rmtree("/usr/lib/dracut/modules.d/91preysense-edid", ignore_errors=True)
 
     kver = get_current_kernel()
-    print(f"Rebuilding initramfs for kernel {kver}...")
+    print(f"Updating startup image for Linux {kver}...")
     subprocess.run(["dracut", "-f", "--kver", kver], check=True)
-    print("\n[SUCCESS] Custom EDID and kernel parameters removed. Stock display configuration restored.")
+    print("\n[SUCCESS] Custom refresh rates removed. Factory display settings restored.")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="PHN16S-71-98RF Refresh Rate Enabler for Linux (Intel-only override)")
-    parser.add_argument("--check", action="store_true", help="Inspect current panel EDID and calculate timings")
-    parser.add_argument("--install", action="store_true", help="Generate custom EDID and install kernel parameters & initramfs")
-    parser.add_argument("--uninstall", action="store_true", help="Remove kernel parameters and restore stock EDID")
-    parser.add_argument("--edid-in", help="Optional path to source EDID binary")
-    parser.add_argument("--connectors", default="eDP-1", help="Intel panel connector (only eDP-1 is supported)")
+    parser = argparse.ArgumentParser(description="PHN16S-71-98RF Refresh Rate Enabler for Linux (Intel Hybrid mode)")
+    parser.add_argument("--check", action="store_true", help="Check your screen and preview the refresh rates")
+    parser.add_argument("--install", action="store_true", help="Install the extra Intel refresh rates")
+    parser.add_argument("--uninstall", action="store_true", help="Remove the extra refresh rates and restore factory settings")
+    parser.add_argument("--edid-in", help="Optional path to a saved display file")
+    parser.add_argument("--connectors", default="eDP-1", help="Intel display name (only eDP-1 is supported)")
     args = parser.parse_args()
 
     if args.uninstall:
@@ -333,7 +352,7 @@ def main():
     conn_name, edid_sys_path = find_edp_connector()
     source_path = args.edid_in or edid_sys_path
     if not source_path or not os.path.exists(source_path):
-        print("Error: Could not locate eDP panel EDID. Use --edid-in <path> to specify manually.")
+        print("Error: Could not find the built-in screen. Use --edid-in <path> to provide a display file.")
         sys.exit(1)
 
     target_connectors = [c.strip() for c in args.connectors.split(",") if c.strip()]
@@ -341,15 +360,15 @@ def main():
     with open(source_path, "rb") as f:
         source_edid = f.read()
 
-    print(f"Detected active display connector: {conn_name}")
-    print(f"Configured target connectors: {', '.join(target_connectors)}")
+    print(f"Detected active screen: {conn_name}")
+    print(f"Target display: {', '.join(target_connectors)}")
     print(f"Read {len(source_edid)} bytes from {source_path}")
 
     custom_edid = generate_overridden_edid(source_edid)
-    print(f"Generated override EDID: {len(custom_edid)} bytes ({len(custom_edid)//128} blocks)")
+    print(f"Built custom display table: {len(custom_edid)} bytes ({len(custom_edid)//128} blocks)")
 
     if args.check:
-        print("\nPanel check complete. All 6 timing descriptors generated and verified.")
+        print("\nScreen check complete. All 6 extra refresh rates are ready.")
         return
 
     if args.install:
