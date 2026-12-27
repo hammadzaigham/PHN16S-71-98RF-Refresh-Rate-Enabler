@@ -86,16 +86,16 @@ public sealed class MainWindow : Window
             Foreground = Ink,
             Margin = new Thickness(0, 0, 0, 8)
         });
-        header.Children.Add(StepTitle("1 — Select your GPU"));
-        header.Children.Add(StepBody("Switch to either the Intel or NVIDIA GPU, whichever you want to set up first."));
+        header.Children.Add(StepTitle("1 — Pick a graphics chip"));
+        header.Children.Add(StepBody("Switch to either the Intel or NVIDIA graphics chip, whichever you want to set up first."));
         header.Children.Add(StepTitle("2 — Add refresh rates"));
         header.Children.Add(StepBody("Click Add refresh rates to add 60, 75, 100, 120, 144, and 165 Hz."));
         header.Children.Add(StepTitle("3 — Restore HDR certification (optional)"));
         header.Children.Add(StepBody("Click Restore HDR certification to restore the official VESA DisplayHDR True Black 500 certification badge on both Intel and NVIDIA."));
         header.Children.Add(StepTitle("4 — Apply the changes"));
         header.Children.Add(_step3);
-        header.Children.Add(StepTitle("5 — Repeat for the other GPU"));
-        header.Children.Add(StepBody("Switch to the other GPU, then click Refresh. Click Add refresh rates again. On Intel, click Restart driver again."));
+        header.Children.Add(StepTitle("5 — Repeat for the other graphics chip"));
+        header.Children.Add(StepBody("Switch to the other graphics chip, then click Refresh. Click Add refresh rates again, then click Restart driver."));
         header.Children.Add(StepTitle("6 — Choose a refresh rate"));
         header.Children.Add(StepBody("Open Windows Settings → System → Display → Advanced display. Choose 'Dynamic (60 Hz or 240 Hz)' or another refresh rate, and confirm if Windows asks."));
         header.Children.Add(MoreInfo());

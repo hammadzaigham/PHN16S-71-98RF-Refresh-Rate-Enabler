@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 echo ======================================================================
-echo  Staging Refresh Rates for NVIDIA Laptop GPU
+echo  Adding Refresh Rates for NVIDIA Graphics
 echo ======================================================================
 echo.
 

@@ -5,7 +5,7 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 }
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host " Restoring NVIDIA Display & Removing EDID Overrides" -ForegroundColor Cyan
+Write-Host " Restoring Default Display & Refresh Rate Settings" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 # Terminate enabler process if running
@@ -22,7 +22,7 @@ if (Test-Path $base) {
         if (Test-Path $overridePath) {
             try {
                 Remove-Item -LiteralPath $overridePath -Recurse -Force -ErrorAction Stop
-                Write-Host "SUCCESS: Removed EDID_OVERRIDE from $($_.PSChildName)" -ForegroundColor Green
+                Write-Host "SUCCESS: Removed custom refresh rates from $($_.PSChildName)" -ForegroundColor Green
                 $removed = $true
             } catch {
                 Write-Host "ERROR: Failed to remove $overridePath - $($_.Exception.Message)" -ForegroundColor Red
@@ -32,7 +32,7 @@ if (Test-Path $base) {
 }
 
 if (-not $removed) {
-    Write-Host "INFO: No corrupted NVIDIA EDID_OVERRIDE was present." -ForegroundColor Yellow
+    Write-Host "INFO: No custom refresh rate settings were found." -ForegroundColor Yellow
 }
 
 $displayClass = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
@@ -91,7 +91,7 @@ if (Test-Path $mdsRoot) {
     }
 }
 
-Write-Host "`nPower cycling NVIDIA GPU to wake laptop OLED panel..." -ForegroundColor Cyan
+Write-Host "`nRestarting NVIDIA graphics driver to wake the built-in screen..." -ForegroundColor Cyan
 try {
     $gpu = Get-PnpDevice -Class Display | Where-Object { $_.FriendlyName -like "*NVIDIA*" } | Select-Object -First 1
     if ($gpu) {
@@ -104,9 +104,9 @@ try {
     Write-Host "WARNING: Driver restart error: $($_.Exception.Message)" -ForegroundColor Yellow
 }
 
-Write-Host "`nWaking internal panel and restoring display topology..." -ForegroundColor Cyan
+Write-Host "`nWaking built-in screen and restoring display layout..." -ForegroundColor Cyan
 Start-Sleep -Seconds 1
 & DisplaySwitch.exe /extend
-Write-Host "SUCCESS: Display topology reset to Extend mode." -ForegroundColor Green
+Write-Host "SUCCESS: Display layout restored." -ForegroundColor Green
 Write-Host "`n[DONE] Laptop screen should now be ON!" -ForegroundColor Green
 Start-Sleep -Seconds 3
