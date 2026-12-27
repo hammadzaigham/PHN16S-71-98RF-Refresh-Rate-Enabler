@@ -28,6 +28,7 @@ public static class Program
         bool stage = Has(args, "--stage");
         bool restart = Has(args, "--restart");
         bool restoreHdr = Has(args, "--restore-hdr") || Has(args, "--hdr");
+        bool applyVrrFloor = Has(args, "--vrr-floor");
 
         if (Has(args, "--help") || Has(args, "-h"))
         {
@@ -160,7 +161,7 @@ public static class Program
                 }
             }
 
-            int staged = Stage(monitor, edid, StagedRates, built, force);
+            int staged = Stage(monitor, edid, StagedRates, built, force, applyVrrFloor);
             if (staged != 0 || !restart)
                 return staged;
             return Restart(monitor);
@@ -176,7 +177,7 @@ public static class Program
         return 0;
     }
 
-    internal static int Stage(MonitorInfo monitor, byte[] edid, IReadOnlyList<int> rates, IReadOnlyList<byte[]> descriptors, bool force)
+    internal static int Stage(MonitorInfo monitor, byte[] edid, IReadOnlyList<int> rates, IReadOnlyList<byte[]> descriptors, bool force, bool applyVrrFloor = false)
     {
         ProbeLog.Line("");
         if (!IsAdmin())
@@ -246,9 +247,11 @@ public static class Program
         }
 
         // On NVIDIA, eDP panel timings are loaded purely via the 512-byte (4-block) EDID override on driver reload.
-        // NvCplApiCTTest direct live-testing is skipped on laptop eDP panels to avoid tripping panel TCON protection.
-        if (nvidia)
+        // VrrNBFMinOverride is optional and disabled by default because setting 240*20833 forces 60/75 Hz onto the 240 Hz raster.
+        if (nvidia && applyVrrFloor)
             EnableNvidia240HzVrrFloor();
+        else if (nvidia)
+            ProbeLog.Line("NVIDIA VrrNBFMinOverride left at driver default (pass --vrr-floor to force 48 Hz floor override).");
 
         ProbeLog.Line("Staged " + string.Join(", ", rates) + " Hz for " + targetGpu + " after the original 240 Hz block.");
         for (int i = 0; i < rates.Count; i++)

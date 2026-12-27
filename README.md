@@ -40,6 +40,7 @@ Open **Windows Settings → System → Display → Advanced display**, choose a 
 
 - `--stage`: save 60, 75, 100, 120, 144, and 165 Hz for the active graphics chip
 - `--restore-hdr`: restore the DisplayHDR True Black 500 badge for the built-in screen
+- `--vrr-floor`: optionally apply NVIDIA's `VrrNBFMinOverride` (`240*20833`, off by default so 60 and 75 Hz use native panel timings)
 - `--restart`: restart the active graphics driver without changing saved settings
 - `--revert`: remove the added refresh rates and restore your previous HDR and VRR settings
 - `--force`: replace previously saved refresh rates
