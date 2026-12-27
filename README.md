@@ -58,6 +58,7 @@ Click **Remove override**, then **Restart driver** (or run `remove-override.ps1`
 **Good to know:**
 - At 60 Hz, you may notice slight brightness flicker on some screens because of how the display dims at low brightness.
 - Windows may show **165.02 Hz** instead of 165 Hz. This is normal.
+- On NVIDIA (driver `32.0.16.2147`), **60 Hz**, **75 Hz**, and **240 Hz** use matching native panel timings, while **100–165 Hz** desktop modes may still report a **240 Hz** active signal raster due to NVIDIA driver VRR handling. On Intel, all seven refresh rates use matching native panel timings.
 
 ## NVIDIA
 
