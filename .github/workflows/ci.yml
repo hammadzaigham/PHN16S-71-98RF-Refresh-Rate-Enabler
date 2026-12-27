@@ -30,3 +30,16 @@ jobs:
 
       - name: Run Python unit tests
         run: python -m unittest discover -s tests -v
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run Python unit tests (including Linux dracut hook)
+        run: python3 -m unittest discover -s tests -v

@@ -2,8 +2,8 @@
 import importlib.util
 import os
 from pathlib import Path
-import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / 'linux/dracut/91preysense-edid/intel-edid.sh'
 
 class IntelEdidTests(unittest.TestCase):
-    @unittest.skipIf(shutil.which('sh') is None, 'POSIX sh not available on Windows')
+    @unittest.skipIf(sys.platform == 'win32', 'Linux-only dracut shell test')
     def test_only_intel_primary_uses_override(self):
         functions = HOOK.read_text().rsplit('preysense_select_edid', 1)[0]
         for owner in ('intel', 'nvidia', None):
