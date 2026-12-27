@@ -307,6 +307,7 @@ public static class Program
         ProbeLog.Line("Restoring VESA DisplayHDR True Black 500 certification...");
 
         int written = 0;
+        int failures = 0;
 
         // 1. Enable DisplayHDR feature set in GraphicsDrivers
         try
@@ -319,6 +320,7 @@ public static class Program
         }
         catch (Exception ex)
         {
+            failures++;
             ProbeLog.Line("Warning: Could not set FeatureSetUsage\\DisplayHDR: " + ex.Message);
         }
 
@@ -382,6 +384,7 @@ public static class Program
             }
             catch (Exception ex)
             {
+                failures++;
                 ProbeLog.Line("  Warning: Could not update " + paramPath + ": " + ex.Message);
             }
         }
@@ -404,6 +407,7 @@ public static class Program
             }
             catch (Exception ex)
             {
+                failures++;
                 ProbeLog.Line("  Warning: Could not update Class\\" + driverRel + ": " + ex.Message);
             }
         }
@@ -458,24 +462,38 @@ public static class Program
             }
             catch (Exception ex)
             {
+                failures++;
                 ProbeLog.Line("  Failed to update MonitorDataStore\\" + subName + ": " + ex.Message);
             }
         }
 
         // 5. Trigger monitor PnP refresh only on the internal panel instances so dxgkrnl re-evaluates certification
-        try
+        if (monitorInstanceIds.Count > 0)
         {
-            string refreshMsg = DriverRestart.RestartMonitors(monitorInstanceIds.Count > 0 ? monitorInstanceIds : null);
-            ProbeLog.Line("PnP status: " + refreshMsg);
+            try
+            {
+                string refreshMsg = DriverRestart.RestartMonitors(monitorInstanceIds);
+                ProbeLog.Line("PnP status: " + refreshMsg);
+            }
+            catch (Exception ex)
+            {
+                ProbeLog.Line("Warning: Could not refresh monitor devices: " + ex.Message);
+            }
         }
-        catch (Exception ex)
+        else
         {
-            ProbeLog.Line("Warning: Could not refresh monitor devices: " + ex.Message);
+            ProbeLog.Line("Warning: No internal panel instance IDs resolved; skipped PnP monitor refresh.");
         }
 
-        if (written > 0)
+        if (written > 0 && failures == 0)
         {
             ProbeLog.Line("Restored VESA DisplayHDR True Black 500 certification across " + written + " registry location(s).");
+            ProbeLog.Line("Restart the display driver or reopen Windows Display Settings to view the certification badge.");
+            return 0;
+        }
+        if (written > 0)
+        {
+            ProbeLog.Line($"Partially restored VESA DisplayHDR True Black 500 certification ({written} succeeded, {failures} failed).");
             ProbeLog.Line("Restart the display driver or reopen Windows Display Settings to view the certification badge.");
             return 0;
         }

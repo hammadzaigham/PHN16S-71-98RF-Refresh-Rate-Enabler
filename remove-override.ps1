@@ -52,6 +52,45 @@ if (Test-Path $displayClass) {
     }
 }
 
+function Restore-PreEnablerValue {
+    param([string]$KeyPath, [string]$ValueName)
+    if (-not (Test-Path $KeyPath)) { return }
+    $props = Get-ItemProperty -Path $KeyPath -ErrorAction SilentlyContinue
+    $existsName = "${ValueName}_PreEnabler_Exists"
+    $backupName = "${ValueName}_PreEnabler"
+    if ($null -eq $props.$existsName) { return }
+    if ($props.$existsName -eq 0) {
+        Remove-ItemProperty -Path $KeyPath -Name $ValueName -ErrorAction SilentlyContinue
+    } elseif ($null -ne $props.$backupName) {
+        Set-ItemProperty -Path $KeyPath -Name $ValueName -Value $props.$backupName -ErrorAction SilentlyContinue
+    }
+    Remove-ItemProperty -Path $KeyPath -Name $backupName -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $KeyPath -Name $existsName -ErrorAction SilentlyContinue
+}
+
+Restore-PreEnablerValue -KeyPath "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\FeatureSetUsage" -ValueName "DisplayHDR"
+if (Test-Path $base) {
+    Get-ChildItem -Path $base -ErrorAction SilentlyContinue | ForEach-Object {
+        $dp = Join-Path $_.PSPath "Device Parameters"
+        Restore-PreEnablerValue -KeyPath $dp -ValueName "DisplayHdrLevel"
+        Restore-PreEnablerValue -KeyPath $dp -ValueName "DisplayHdrLevelNotified"
+        $drv = (Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue).Driver
+        if ($drv) {
+            $cls = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$drv"
+            Restore-PreEnablerValue -KeyPath $cls -ValueName "DisplayHdrLevel"
+            Restore-PreEnablerValue -KeyPath $cls -ValueName "DisplayHdrLevelNotified"
+        }
+    }
+}
+$mdsRoot = "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MonitorDataStore"
+if (Test-Path $mdsRoot) {
+    Get-ChildItem -Path $mdsRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^(SDC41AB|SDC4179|SAM100A)' } | ForEach-Object {
+        foreach ($v in @("DisplayHdrLevel", "AutoColorManagementSupported", "HDREnabled", "DisplayHdrLevelNotified")) {
+            Restore-PreEnablerValue -KeyPath $_.PSPath -ValueName $v
+        }
+    }
+}
+
 Write-Host "`nPower cycling NVIDIA GPU to wake laptop OLED panel..." -ForegroundColor Cyan
 try {
     $gpu = Get-PnpDevice -Class Display | Where-Object { $_.FriendlyName -like "*NVIDIA*" } | Select-Object -First 1

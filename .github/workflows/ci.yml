@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build Release
+        run: dotnet build "PHN16S-71-98RF Refresh Rate Enabler.csproj" -c Release
+
+      - name: Run C# regression tests
+        run: dotnet test tests/EnablerTests/EnablerTests.csproj
+
+      - name: Run Python unit tests
+        run: python -m unittest discover -s tests -v
